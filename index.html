@@ -36,6 +36,7 @@ dialog input,dialog textarea,dialog select{width:100%;padding:9px;border-radius:
 dialog textarea{height:140px;font-family:ui-monospace,monospace;font-size:12px}
 .row{display:flex;gap:8px;justify-content:flex-end;margin-top:14px}
 .row .p{background:var(--acc)}
+body.pfs header,body.pfs #side{display:none!important}body.pfs #stage{position:fixed;inset:0;z-index:50}
 @media(max-width:760px){main{flex-direction:column}#side{width:100%;height:45%;border-left:0;border-top:1px solid var(--line)}}
 </style>
 </head>
@@ -54,7 +55,7 @@ dialog textarea{height:140px;font-family:ui-monospace,monospace;font-size:12px}
     <div id="ctl">
       <button id="bBack">Geri</button><button id="bFav">☆ Fav</button>
       <button id="bDn">◀️ CH-</button><button id="bUp">CH+ ▶️</button>
-      <button id="bFs">Tam ekran</button><button id="bAsp">Sığdır</button><button id="bQ">Kalite: Otomatik</button>
+      <button id="bMute">🔊</button><button id="bFs">Tam ekran</button><button id="bAsp">Sığdır</button><button id="bQ">Kalite: Otomatik</button>
     </div>
   </div>
   <aside id="side">
@@ -152,7 +153,11 @@ function play(i){
     kill();msg(c.name+' yükleniyor… ('+e+')');
     let timer=setTimeout(()=>{if(v.readyState<2)next(e+': zaman aşımı')},12000);
     const done=()=>clearTimeout(timer);
-    v.onplaying=()=>{done();msg('')};
+    v.onplaying=()=>{done();msg('');setTimeout(()=>{
+      if(tok!==play.t||v.paused||v.muted)return;
+      const dec=v.webkitAudioDecodedByteCount;
+      if(dec===0||v.mozHasAudio===false){msg('Görüntü var ama ses çözülemiyor.\nBu kanalın ses kodeği (AC3/E-AC3/MP2) tarayıcıda desteklenmiyor olabilir.\nEdge/Safari dene ya da AAC sesli kanal kullan.');setTimeout(()=>{if(tok===play.t)msg('')},7000)}
+    },4000)};
     v.onerror=()=>{done();next('native: '+(v.error?v.error.message||v.error.code:'hata'))};
     try{
       if(e==='hls'){
@@ -192,7 +197,21 @@ $('#bPrev').onclick=()=>{if(prev>=0)play(prev)};
 $('#bBack').onclick=()=>{kill();cur=-1;$('#msg').textContent='Bir kanal seç';$('#side').classList.add('open');render()};
 $('#bFav').onclick=()=>{if(cur>=0)toggleFav(chans[cur].url)};
 $('#bList').onclick=()=>$('#side').classList.toggle('open');
-$('#bFs').onclick=()=>{const s=$('#stage');document.fullscreenElement?document.exitFullscreen():(s.requestFullscreen||s.webkitRequestFullscreen).call(s)};
+function pfs(){document.body.classList.add('pfs')}
+function toggleFs(){
+  const st=$('#stage');
+  if(document.fullscreenElement||document.webkitFullscreenElement){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return}
+  if(document.body.classList.contains('pfs')){document.body.classList.remove('pfs');return}
+  const rq=st.requestFullscreen||st.webkitRequestFullscreen;
+  if(rq){try{const p=rq.call(st);if(p&&p.catch)p.catch(pfs)}catch(e){pfs()}}
+  else if(v.webkitEnterFullscreen){try{v.webkitEnterFullscreen()}catch(e){pfs()}}
+  else pfs();
+}
+$('#bFs').onclick=toggleFs;v.ondblclick=toggleFs;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')document.body.classList.remove('pfs')});
+function updMute(){$('#bMute').textContent=(v.muted||v.volume===0)?'🔇':'🔊'}
+$('#bMute').onclick=()=>{v.muted=!v.muted;if(!v.muted&&v.volume===0)v.volume=1;S.set('muted',v.muted);updMute()};
+v.muted=S.get('muted',false);v.volume=1;v.onvolumechange=updMute;updMute();
 $('#bCast').onclick=()=>{if(v.remote&&v.remote.prompt)v.remote.prompt().catch(()=>{});else alert('Bu tarayıcı Cast desteklemiyor (Chrome/Edge kullan).')};
 $('#q').oninput=render;
 $('#bOpt').onclick=()=>{$('#iUrl').value=S.get('url','');$('#iTxt').value=S.get('txt','');$('#iPx').value=S.get('px','');$('#iDec').value=S.get('dec','auto');$('#iSpx').value=S.get('spx','');$('#dOpt').showModal()};
