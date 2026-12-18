@@ -17,7 +17,7 @@ button:hover,button:focus-visible{background:#54329f;outline:2px solid var(--acc
 main{flex:1;display:flex;min-height:0}
 #stage{flex:1;position:relative;background:#000;display:flex;align-items:center;justify-content:center;min-width:0}
 video{width:100%;height:100%;background:#000;object-fit:contain}
-#msg{position:absolute;color:var(--mut);text-align:center;padding:20px;pointer-events:none}
+#msg{white-space:pre-line;position:absolute;color:var(--mut);text-align:center;padding:20px;pointer-events:none}
 #ctl{position:absolute;left:0;right:0;bottom:0;display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:10px;background:linear-gradient(transparent,#000a);transition:opacity .3s}
 #stage.idle #ctl{opacity:0}
 #side{width:340px;max-width:100%;background:var(--panel);border-left:1px solid var(--line);display:none;flex-direction:column;min-height:0}
@@ -71,6 +71,8 @@ dialog textarea{height:140px;font-family:ui-monospace,monospace;font-size:12px}
   <textarea id="iTxt" placeholder="#EXTM3U&#10;#EXTINF:-1 tvg-logo=&quot;&quot; group-title=&quot;Spor&quot;,Kanal Adı&#10;https://.../stream.m3u8"></textarea>
   <label>Proxy öneki (isteğe bağlı, CORS hatası alırsan)</label>
   <input id="iPx" placeholder="https://proxyadresin.workers.dev/?url=">
+  <label>Akış proxy öneki (isteğe bağlı; akışlar CORS hatası veriyorsa)</label>
+  <input id="iSpx" placeholder="https://proxyadresin.workers.dev/?url=">
   <label>Oynatıcı (çözücü)</label>
   <select id="iDec"><option value="auto">Otomatik</option><option value="hls">HLS (hls.js)</option><option value="ts">MPEG-TS (mpegts.js)</option><option value="native">Tarayıcı (native)</option></select>
   <div class="row"><button id="oCancel">Kapat</button><button class="p" id="oSave">Kaydet ve yükle</button></div>
@@ -138,24 +140,38 @@ function updFav(){$('#bFav').textContent=(cur>=0&&favs.includes(chans[cur].url))
 function kill(){if(eng){try{eng.destroy()}catch(e){}eng=null}v.removeAttribute('src');v.load()}
 function play(i){
   if(i<0||i>=chans.length)return;
-  if(cur!==i)prev=cur;cur=i;const c=chans[i];kill();
-  $('#msg').textContent=c.name+' yükleniyor…';
-  const u=c.url,dec=S.get('dec','auto');
-  const isHls=/\.m3u8(\?|$)/i.test(u),isTs=/\.ts(\?|$)|\/live\/|:\d+\/[^.]*$/i.test(u)&&!isHls;
-  const ok=()=>{$('#msg').textContent=''};
-  try{
-    if((dec==='hls'||(dec==='auto'&&isHls))&&window.Hls&&Hls.isSupported()){
-      eng=new Hls({lowLatencyMode:true,maxBufferLength:10});eng.loadSource(u);eng.attachMedia(v);
-      eng.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
-      eng.on(Hls.Events.ERROR,(e,d)=>{if(d.fatal){$('#msg').textContent='Oynatılamadı: '+c.name}});
-    }else if((dec==='ts'||(dec==='auto'&&isTs))&&window.mpegts&&mpegts.isSupported()){
-      eng=mpegts.createPlayer({type:'mpegts',isLive:true,url:u});eng.attachMediaElement(v);eng.load();eng.play();
-      eng.on(mpegts.Events.ERROR,()=>{$('#msg').textContent='Oynatılamadı: '+c.name});
-    }else{v.src=u;v.play().catch(()=>{})}
-  }catch(e){v.src=u;v.play().catch(()=>{})}
-  v.onplaying=ok;v.onerror=()=>{$('#msg').textContent='Oynatılamadı: '+c.name};
+  if(cur!==i)prev=cur;cur=i;const c=chans[i];
   S.set('last',c.url);updFav();render();
+  const sp=S.get('spx','');const u=sp?sp+encodeURIComponent(c.url):c.url;
+  const dec=S.get('dec','auto');const isHls=/\.m3u8(\?|$)/i.test(c.url);
+  let order=dec==='auto'?(isHls?['hls','native','ts']:['ts','hls','native']):[dec];
+  const tok=++play.t;const msg=t=>{if(tok===play.t)$('#msg').textContent=t};
+  const errs=[];
+  const next=why=>{if(tok!==play.t)return;if(why)errs.push(why);const e=order.shift();
+    if(!e){msg('Oynatılamadı: '+c.name+'\n'+errs.join(' | ')+'\nİpucu: sunucu CORS izni vermiyor ya da http:// adresi olabilir.');return}
+    kill();msg(c.name+' yükleniyor… ('+e+')');
+    let timer=setTimeout(()=>{if(v.readyState<2)next(e+': zaman aşımı')},12000);
+    const done=()=>clearTimeout(timer);
+    v.onplaying=()=>{done();msg('')};
+    v.onerror=()=>{done();next('native: '+(v.error?v.error.message||v.error.code:'hata'))};
+    try{
+      if(e==='hls'){
+        if(!(window.Hls&&Hls.isSupported())){done();return next('hls: desteklenmiyor')}
+        eng=new Hls({maxBufferLength:10});eng.loadSource(u);eng.attachMedia(v);
+        eng.on(Hls.Events.MANIFEST_PARSED,()=>v.play().catch(()=>{}));
+        eng.on(Hls.Events.ERROR,(ev,d)=>{if(d.fatal){done();next('hls: '+d.details+(d.response?' '+d.response.code:''))}});
+      }else if(e==='ts'){
+        if(!(window.mpegts&&mpegts.isSupported())){done();return next('ts: desteklenmiyor')}
+        eng=mpegts.createPlayer({type:'mpegts',isLive:true,url:u},{enableWorker:true,liveBufferLatencyChasing:true});
+        eng.attachMediaElement(v);eng.load();
+        eng.on(mpegts.Events.ERROR,(t,d,inf)=>{done();next('ts: '+d+(inf&&inf.code?' '+inf.code:''))});
+        eng.play();
+      }else{v.src=u;v.play().catch(()=>{})}
+    }catch(x){done();next(e+': '+x.message)}
+  };
+  next();
 }
+play.t=0;
 const step=d=>{if(!chans.length)return;play(((cur<0?0:cur)+d+chans.length)%chans.length)};
 
 function setAsp(){const[a,b]=ASP[aspI];v.style.objectFit=b;$('#bAsp').textContent=a;S.set('asp',aspI)}
@@ -168,9 +184,9 @@ $('#bList').onclick=()=>$('#side').classList.toggle('open');
 $('#bFs').onclick=()=>{const s=$('#stage');document.fullscreenElement?document.exitFullscreen():(s.requestFullscreen||s.webkitRequestFullscreen).call(s)};
 $('#bCast').onclick=()=>{if(v.remote&&v.remote.prompt)v.remote.prompt().catch(()=>{});else alert('Bu tarayıcı Cast desteklemiyor (Chrome/Edge kullan).')};
 $('#q').oninput=render;
-$('#bOpt').onclick=()=>{$('#iUrl').value=S.get('url','');$('#iTxt').value=S.get('txt','');$('#iPx').value=S.get('px','');$('#iDec').value=S.get('dec','auto');$('#dOpt').showModal()};
+$('#bOpt').onclick=()=>{$('#iUrl').value=S.get('url','');$('#iTxt').value=S.get('txt','');$('#iPx').value=S.get('px','');$('#iDec').value=S.get('dec','auto');$('#iSpx').value=S.get('spx','');$('#dOpt').showModal()};
 $('#oCancel').onclick=()=>$('#dOpt').close();
-$('#oSave').onclick=()=>{S.set('url',$('#iUrl').value.trim());S.set('txt',$('#iTxt').value.trim());S.set('px',$('#iPx').value.trim());S.set('dec',$('#iDec').value);$('#dOpt').close();loadList()};
+$('#oSave').onclick=()=>{S.set('url',$('#iUrl').value.trim());S.set('txt',$('#iTxt').value.trim());S.set('px',$('#iPx').value.trim());S.set('dec',$('#iDec').value);S.set('spx',$('#iSpx').value.trim());$('#dOpt').close();loadList()};
 
 // kontrolleri bir süre sonra gizle
 let it;const st=$('#stage');const wake=()=>{st.classList.remove('idle');clearTimeout(it);it=setTimeout(()=>st.classList.add('idle'),4000)};
